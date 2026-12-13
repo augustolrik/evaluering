@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://*.workers.dev; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#57243d">
+  <title>Evaluering</title>
+  <link rel="stylesheet" href="controls.css">
+  <link rel="stylesheet" href="evaluering.css?v=emner-20261213">
+  <script type="module" src="app.js?v=emner-20261213"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <a class="brand" href="./"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Evaluering</a>
+      <div class="top-actions">
+        <span id="identity" hidden></span>
+        <a id="role-link" href="?laerer">Lærer</a>
+        <button id="logout" class="ui-button ui-button--secondary" type="button" hidden>Log ud</button>
+      </div>
+    </div>
+  </header>
+  <main id="view" class="page" aria-busy="true">
+    <p>Indlæser evalueringen …</p>
+    <noscript>Slå JavaScript til for at åbne evalueringen.</noscript>
+  </main>
+  <template id="student-login">
+    <div class="welcome">
+      <div class="welcome-copy">
+        <div class="fraction-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <h1>Evaluering i<br>matematik</h1>
+        <p>Skriv den elevkode, du har fået af din lærer.</p>
+      </div>
+      <form class="login-panel" autocomplete="off">
+        <h2>Log ind</h2>
+        <label for="student-code">Din elevkode</label>
+        <input id="student-code" name="code" type="text" minlength="2" maxlength="3" pattern="[AaBb][0-9]{1,2}" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Fx A7 eller B7" required>
+        <button class="ui-button" type="submit">Start evaluering <span aria-hidden="true">→</span></button>
+        <p class="message" role="status" hidden></p>
+      </form>
+    </div>
+  </template>
+  <template id="teacher-login">
+    <div class="welcome teacher-welcome">
+      <div class="welcome-copy">
+        <h1>Læreradgang</h1>
+        <p>Åbn eller luk en evaluering for 4.A og 4.B, og hent elevernes resultater.</p>
+      </div>
+      <form class="login-panel">
+        <h2>Log ind</h2>
+        <label for="teacher-password">Adgangskode</label>
+        <input id="teacher-password" name="password" type="password" autocomplete="current-password" required>
+        <button class="ui-button" type="submit">Åbn lærerpanelet <span aria-hidden="true">→</span></button>
+        <p class="message" role="status" hidden></p>
+      </form>
+    </div>
+  </template>
+  <template id="assessment">
+    <div class="assessment-layout">
+      <aside class="contents">
+        <nav aria-label="Evalueringens dele"></nav>
+        <div class="progress-block">
+          <div><label for="answered-progress">Besvaret</label><strong id="answered-count"></strong></div>
+          <progress id="answered-progress"></progress>
+        </div>
+      </aside>
+      <section class="task-sheet" aria-label="Evaluering">
+        <div class="task-toolbar" aria-label="Skift opgave">
+          <button type="button" class="ui-button ui-button--secondary previous" aria-label="Forrige opgave"><span aria-hidden="true">←</span><span class="arrow-word">Forrige</span></button>
+          <span class="task-position"></span>
+          <button type="button" class="ui-button ui-button--secondary next" aria-label="Næste opgave"><span class="arrow-word">Næste</span><span aria-hidden="true">→</span></button>
+        </div>
+        <div class="task-body"></div>
+        <footer class="task-footer">
+          <p class="message" role="status"></p>
+          <button class="ui-button ui-button--secondary overview-link" type="button">Se samlet oversigt</button>
+        </footer>
+      </section>
+    </div>
+  </template>
+  <template id="speaker-icon">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM16 9c2 2 2 4 0 6m2-9c4 4 4 8 0 12"/></svg>
+  </template>
+</body>
+</html>
