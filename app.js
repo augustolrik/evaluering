@@ -178,6 +178,11 @@ function showLogin(initialMessage = '') {
     screen.querySelector('h1').textContent = 'Testelev A25';
     screen.querySelector('.welcome-copy p').textContent = 'Brug A25 til at prøve at svare, aflevere og se resultatet.';
     form.elements.code.value = 'A25';
+  } else if (!teacherMode && !invitation) {
+    screen.querySelector('.welcome-copy p').textContent = 'Skriv din elevkode og klassekoden fra din lærer.';
+    form.querySelector('label[for="class-code"]').hidden = false;
+    form.elements.classCode.hidden = false;
+    form.elements.classCode.disabled = false;
   }
   message(notice, initialMessage, Boolean(initialMessage));
   form.addEventListener('submit', async (event) => {
@@ -211,7 +216,6 @@ function showLogin(initialMessage = '') {
       if (notice.textContent || start.disabled) return;
       if (!status.ready) message(notice, 'Evalueringen klargøres. Spørg din lærer.');
       else if (!status.classes.some((entry) => entry.open)) message(notice, 'Evalueringen er lukket lige nu.');
-      else if (!invitation) message(notice, 'Brug elevlinket fra din lærer.');
     }).catch((error) => {
       if (!notice.textContent && !start.disabled) message(notice, error.message, true);
     });
@@ -1173,7 +1177,7 @@ function teacherScores(runs) {
   return area;
 }
 
-function teacherClass({ classId, capacity, classInvitation, evaluations }, notice) {
+function teacherClass({ classId, capacity, classInvitation, classCode, evaluations }, notice) {
   const card = node('section', '', 'teacher-class');
   const heading = node('div', '', 'class-heading');
   const openCount = evaluations.filter(({ latest }) => latest?.open).length;
@@ -1188,7 +1192,14 @@ function teacherClass({ classId, capacity, classInvitation, evaluations }, notic
     const evaluation = evaluations.find(({ areaId }) => areaId === area.id);
     list.append(teacherEvaluation(area, evaluation?.latest, classId, capacity, notice));
   }
-  card.append(heading, node('p', `${capacity} elevnumre`), list, controls);
+  card.append(heading, node('p', `${capacity} elevnumre`));
+  if (classCode) {
+    const code = node('details', '', 'class-access-code');
+    code.setAttribute('name', 'klassekoder');
+    code.append(node('summary', 'Vis klassekode'), node('strong', classCode));
+    card.append(code);
+  }
+  card.append(list, controls);
 
   if (classId === '4A' && openCount) {
     const demoOptions = node('details');

@@ -8,8 +8,8 @@
   <meta name="theme-color" content="#57243d">
   <title>Evaluering</title>
   <link rel="stylesheet" href="controls.css">
-  <link rel="stylesheet" href="evaluering.css?v=emnevalg-20261214">
-  <script type="module" src="app.js?v=emnevalg-20261214"></script>
+  <link rel="stylesheet" href="evaluering.css?v=klassekode-20261214">
+  <script type="module" src="app.js?v=klassekode-20261214"></script>
 </head>
 <body>
   <header class="top">
@@ -37,6 +37,8 @@
         <h2>Log ind</h2>
         <label for="student-code">Din elevkode</label>
         <input id="student-code" name="code" type="text" minlength="2" maxlength="3" pattern="[AaBb][0-9]{1,2}" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Fx A7 eller B7" required>
+        <label for="class-code" hidden>Klassekode</label>
+        <input id="class-code" name="classCode" type="text" inputmode="numeric" minlength="6" maxlength="6" pattern="[0-9]{6}" autocomplete="off" spellcheck="false" placeholder="6 cifre" required disabled hidden>
         <button class="ui-button" type="submit">Start evaluering <span aria-hidden="true">→</span></button>
         <p class="message" role="status" hidden></p>
       </form>
