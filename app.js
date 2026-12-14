@@ -12,6 +12,8 @@ let invitation = currentInvitation();
 const role = teacherMode ? 'teacher' : 'student';
 const tokenKey = `evaluering:${role}`;
 const testKey = (classId, topic) => `evaluering:tester-25:v3:${classId}:${topic}`;
+const practicePosition = -2;
+const practiceKey = (session = token.slice(-16)) => `evaluering:practice:${session}`;
 const roleLink = document.querySelector('#role-link');
 const logout = document.querySelector('#logout');
 const identity = document.querySelector('#identity');
@@ -35,6 +37,9 @@ let assessment;
 let questions = [];
 let questionGroups = [];
 let position = 0;
+let practiceReturn = 0;
+let practiceAnswer = '';
+let practiceHintCount = 0;
 let speech;
 let recording;
 let pending = new Map();
@@ -220,14 +225,36 @@ async function openSession() {
   });
   questionGroups = [...groups.values()];
   position = questions.findIndex((question) => !assessment.answers[question.id]);
+  practiceReturn = position;
+  practiceAnswer = '';
+  practiceHintCount = 0;
+  const hasProgress = Object.keys(assessment.answers).length || Object.keys(assessment.hints).length;
+  const progressKey = currentPracticeKey();
+  let practiced = false;
+  try { practiced = sessionStorage.getItem(progressKey) === 'done'; } catch { /* Continue without storage. */ }
+  if (assessment.practice && !practiced && !hasProgress) position = practicePosition;
   renderAssessment(true);
 }
 
+function currentPracticeKey() {
+  return previewClass ? practiceKey(testKey(previewClass, previewTopic)) : practiceKey();
+}
+
 async function openTestSession() {
-  const { sections } = await request(`teacher/tester?topic=${encodeURIComponent(previewTopic)}`);
+  const { sections, practice } = await request(`teacher/tester?topic=${encodeURIComponent(previewTopic)}`);
   let state;
   try { state = JSON.parse(sessionStorage.getItem(testKey(previewClass, previewTopic)) || '{}'); } catch { state = {}; }
-  return { classId: previewClass, open: true, sections, answers: state?.answers ?? {}, hints: state?.hints ?? {}, score: state?.score, submitted: state?.submitted === true };
+  const hints = state?.hints ?? {};
+  if (!state?.submitted) {
+    const taskIds = new Set(sections.flatMap((section) => section.questions.map(({ id }) => id)));
+    await Promise.all(Object.entries(hints).map(async ([id, previous]) => {
+      if (!taskIds.has(id) || !previous?.some((hint) => !hint.visuals?.length)) return;
+      try {
+        ({ hints: hints[id] } = await request(`teacher/tester/hint/${encodeURIComponent(id)}/${previous.length}`));
+      } catch { /* The saved explanation remains available for this visit. */ }
+    }));
+  }
+  return { classId: previewClass, open: true, sections, practice, answers: state?.answers ?? {}, hints, score: state?.score, submitted: state?.submitted === true };
 }
 
 function saveTestAnswers() {
@@ -347,6 +374,14 @@ async function go(next) {
   const saved = await flushAnswers();
   moving = false;
   if (!saved) return;
+  if (next === practicePosition) {
+    practiceReturn = position === -1 ? questions.findIndex((question) => !activeAnswer(question.id)) : position;
+    practiceAnswer = '';
+    practiceHintCount = 0;
+  }
+  if (position === practicePosition) {
+    try { sessionStorage.setItem(currentPracticeKey(), 'done'); } catch { /* Continue without storage. */ }
+  }
   position = next;
   renderAssessment(true);
 }
@@ -356,10 +391,16 @@ function renderAssessment(focus = false) {
   const screen = template('assessment');
   const sidebar = screen.querySelector('nav');
   const task = questions[position];
+  const isPractice = position === practicePosition && assessment.practice;
   const body = screen.querySelector('.task-body');
   const nav = screen.querySelector('.task-toolbar');
   const overviewLink = screen.querySelector('.overview-link');
   sidebar.append(node('h2', 'Dele af evalueringen', 'contents-heading'));
+  if (assessment.practice) {
+    const practiceLink = button('Spørgsmål 0 · Øveopgave', () => go(practicePosition), 'side-button');
+    if (isPractice) practiceLink.setAttribute('aria-current', 'step');
+    sidebar.append(practiceLink);
+  }
   for (const group of questionGroups) {
     const first = questions.indexOf(group.questions[0]);
     const link = button('', () => go(first), 'side-button');
@@ -368,13 +409,20 @@ function renderAssessment(focus = false) {
     sidebar.append(link);
   }
   const summary = button('Samlet oversigt', () => go(-1), 'side-button overview');
-  if (!task) summary.setAttribute('aria-current', 'page');
+  if (!task && !isPractice) summary.setAttribute('aria-current', 'page');
   sidebar.append(summary);
-  if (task) {
+  if (isPractice) {
+    nav.querySelector('.task-position').textContent = 'Spørgsmål 0';
+    nav.querySelector('.previous').disabled = true;
+    nav.querySelector('.next').addEventListener('click', () => go(practiceReturn));
+    overviewLink.textContent = practiceReturn === 0 ? 'Fortsæt til spørgsmål 1' : 'Tilbage til evalueringen';
+    overviewLink.addEventListener('click', () => go(practiceReturn));
+    renderPractice(body);
+  } else if (task) {
     const previous = nav.querySelector('.previous');
     const next = nav.querySelector('.next');
-    previous.disabled = position === 0;
-    previous.addEventListener('click', () => go(position - 1));
+    previous.disabled = position === 0 && !assessment.practice;
+    previous.addEventListener('click', () => go(position === 0 ? practicePosition : position - 1));
     next.addEventListener('click', () => go(position === questions.length - 1 ? -1 : position + 1));
     nav.querySelector('.task-position').textContent = `Opgave ${position + 1} af ${questions.length}`;
     overviewLink.addEventListener('click', () => go(-1));
@@ -389,6 +437,45 @@ function renderAssessment(focus = false) {
   if (focus) view.querySelector('.prompt')?.focus();
 }
 
+function renderPractice(body) {
+  const { question, hints } = assessment.practice;
+  const endpoint = previewClass ? 'teacher/tester' : 'student';
+  const id = encodeURIComponent(question.id);
+  const title = node('h1', question.prompt, 'prompt');
+  title.tabIndex = -1;
+  const feedback = node('p', '', 'message practice-feedback');
+  feedback.setAttribute('role', 'status');
+  feedback.hidden = true;
+  const answerField = renderOptions(question.options, practiceAnswer, (value) => {
+    practiceAnswer = value;
+    message(feedback, value === question.answer ? 'Rigtigt!' : 'Prøv et hint eller vælg igen.');
+  });
+  const help = node('section', '', 'task-help');
+  const renderHelp = () => {
+    help.replaceChildren(node('h2', 'Prøv de to hints'));
+    for (let index = 0; index < practiceHintCount; index++) {
+      help.append(renderHintCard(hints[index], index + 1, `${endpoint}/hint-audio/${id}/${index + 1}`));
+    }
+    if (practiceHintCount < hints.length) {
+      help.append(button(`Vis hint ${practiceHintCount + 1}`, () => {
+        stopSpeech();
+        practiceHintCount++;
+        renderHelp();
+        help.querySelector('.hint-card:last-of-type h3')?.focus();
+      }));
+    }
+  };
+  renderHelp();
+  body.append(
+    node('p', 'Øveopgave · Uden point', 'task-kicker'),
+    title,
+    audioControl('Læs opgaven højt', `${endpoint}/audio/${id}`, () => questionWords(question)),
+    answerField,
+    feedback,
+    help,
+  );
+}
+
 function renderQuestion(body, task) {
   body.append(node('p', topicLabels[task.topic], 'task-kicker'));
   const title = node('h1', task.prompt, 'prompt');
@@ -399,20 +486,7 @@ function renderQuestion(body, task) {
   if (task.figure) body.append(drawFigure(task.figure));
   const value = activeAnswer(task.id) ?? '';
   if (task.options?.length) {
-    const field = node('fieldset', '', 'task-options');
-    field.append(node('legend', 'Vælg ét svar'));
-    for (const option of task.options) {
-      const label = node('label', '', 'option');
-      const radio = node('input');
-      radio.type = 'radio';
-      radio.name = 'question-answer';
-      radio.value = option;
-      radio.checked = value === option;
-      radio.addEventListener('change', () => setAnswer(task.id, option, 0));
-      label.append(radio, node('span', option));
-      field.append(label);
-    }
-    body.append(field);
+    body.append(renderOptions(task.options, value, (option) => setAnswer(task.id, option, 0)));
   } else {
     const field = node('label', 'Dit svar', 'answer-field');
     const input = node('input', '', 'number-answer');
@@ -430,6 +504,23 @@ function renderQuestion(body, task) {
   body.append(help);
 }
 
+function renderOptions(options, value, onAnswer) {
+  const field = node('fieldset', '', 'task-options');
+  field.append(node('legend', 'Vælg ét svar'));
+  for (const option of options) {
+    const label = node('label', '', 'option');
+    const radio = node('input');
+    radio.type = 'radio';
+    radio.name = 'question-answer';
+    radio.value = option;
+    radio.checked = value === option;
+    radio.addEventListener('change', () => onAnswer(option));
+    label.append(radio, node('span', option));
+    field.append(label);
+  }
+  return field;
+}
+
 function renderHints(area, task) {
   const hints = assessment.hints[task.id] ?? [];
   const id = encodeURIComponent(task.id);
@@ -437,11 +528,7 @@ function renderHints(area, task) {
   area.replaceChildren(node('h2', 'Brug for hjælp?'));
   for (const [index, hint] of hints.entries()) {
     const level = index + 1;
-    const card = node('div', '', 'hint-card');
-    const title = node('h3', level === 1 ? 'Hint 1 · Kom i gang' : 'Hint 2 · Se et eksempel');
-    title.tabIndex = -1;
-    card.append(title, node('p', hint.text), audioControl(`Læs hint ${level} højt`, `${endpoint}/hint-audio/${id}/${level}`, () => hint.text));
-    area.append(card);
+    area.append(renderHintCard(hint, level, `${endpoint}/hint-audio/${id}/${level}`));
   }
   const remaining = 5 - hints.length;
   area.append(node('p', `Et rigtigt svar giver ${remaining} point her.`, 'hint-points'));
@@ -478,13 +565,142 @@ function renderHints(area, task) {
   area.append(reveal, notice);
 }
 
+function renderHintCard(hint, level, audioPath) {
+  const card = node('div', '', 'hint-card');
+  const title = node('h3', level === 1 ? 'Hint 1 · Kom i gang' : 'Hint 2 · Se et eksempel');
+  title.tabIndex = -1;
+  card.append(title);
+  if (hint.visuals?.length) {
+    const visuals = node('div', '', 'hint-diagrams');
+    for (const visual of hint.visuals) visuals.append(drawHintDiagram(visual));
+    card.append(visuals);
+  }
+  card.append(audioControl(`Læs hint ${level} højt`, audioPath, () => hint.text), node('p', hint.text, 'hint-explanation'));
+  return card;
+}
+
+function drawHintDiagram(data) {
+  const figure = node('figure', '', `hint-diagram hint-diagram--${data.kind}`);
+  if (data.alt) figure.setAttribute('aria-label', data.alt);
+  if (data.label) figure.append(node('figcaption', data.label));
+
+  if (data.kind === 'addition') figure.append(drawColumnAddition(data));
+  if (data.kind === 'bars') {
+    for (const { parts, shaded, label } of data.rows) {
+      const row = node('div', '', 'hint-bar-row');
+      if (label) row.append(node('span', label, 'hint-bar-label'));
+      const bar = drawFractionBar(parts, shaded);
+      bar.setAttribute('role', 'img');
+      bar.setAttribute('aria-label', `${shaded} af ${parts} dele er farvet`);
+      row.append(bar);
+      figure.append(row);
+    }
+  }
+  if (data.kind === 'line') {
+    const line = node('div', '', 'number-line hint-number-line');
+    for (let step = 0; step <= data.steps; step++) {
+      const tick = node('i', '', `tick${data.marks?.includes(step) ? ' marked' : ''}`);
+      const label = data.labels?.[step];
+      if (label !== undefined) tick.append(node('span', String(label), 'hint-tick-label'));
+      line.append(tick);
+    }
+    figure.append(line);
+  }
+  if (data.kind === 'dots') {
+    const groups = node('div', '', 'hint-dot-groups');
+    for (const [index, count] of data.groups.entries()) {
+      const group = node('div', '', 'hint-dot-group');
+      group.setAttribute('role', 'img');
+      group.setAttribute('aria-label', `${count} prikker`);
+      group.classList.toggle('is-accent', data.highlight?.includes(index) ?? false);
+      for (let dot = 0; dot < count; dot++) group.append(node('i', '', 'hint-dot'));
+      groups.append(group);
+    }
+    figure.append(groups);
+  }
+  if (data.kind === 'geometry') {
+    const drawings = node('div', '', 'hint-geometries');
+    for (const shape of data.figures) {
+      const drawing = node('div');
+      if (shape.alt) {
+        drawing.setAttribute('role', 'img');
+        drawing.setAttribute('aria-label', shape.alt);
+      }
+      drawing.append(drawGeometry(shape));
+      drawings.append(drawing);
+    }
+    figure.append(drawings);
+  }
+  if (data.kind === 'equation') {
+    for (const tokens of data.lines) {
+      const row = node('div', '', 'hint-equation');
+      for (const token of tokens) {
+        if (typeof token === 'string') {
+          row.append(node('span', token, token === '□' ? 'hint-empty' : ''));
+          continue;
+        }
+        const fraction = node('span', '', 'hint-fraction');
+        fraction.append(node('span', token.top), node('span', token.bottom));
+        row.append(fraction);
+      }
+      figure.append(row);
+    }
+  }
+  if (data.kind === 'table') {
+    const table = node('table', '', 'hint-table');
+    if (data.alt) table.setAttribute('aria-label', data.alt);
+    const heading = table.createTHead().insertRow();
+    for (const [index, column] of data.columns.entries()) {
+      const cell = node('th', column, data.accent?.includes(index) ? 'is-accent' : '');
+      cell.scope = 'col';
+      heading.append(cell);
+    }
+    const body = table.createTBody();
+    for (const row of data.rows) {
+      const line = body.insertRow();
+      for (const [index, value] of row.entries()) {
+        const cell = line.insertCell();
+        cell.textContent = value;
+        cell.classList.toggle('is-accent', data.accent?.includes(index) ?? false);
+      }
+    }
+    figure.append(table);
+  }
+  return figure;
+}
+
+function drawColumnAddition({ numbers, result, alt }) {
+  const parts = [...numbers, result ?? ''].map((value) => value.split(','));
+  const wholeWidth = Math.max(...parts.map(([whole]) => whole.length));
+  const decimalsWidth = Math.max(...parts.map(([, decimals]) => decimals?.length ?? 0));
+  const table = node('table', '', 'hint-addition');
+  table.setAttribute('aria-label', alt ?? `${numbers.join(' plus ')} med kommaerne lige under hinanden${result ? `, facit ${result}` : ' og en tom svarlinje'}`);
+  const body = table.createTBody();
+  for (const [index, [whole, decimals = '']] of parts.entries()) {
+    const row = body.insertRow();
+    if (index === parts.length - 1) row.className = 'hint-sum';
+    const values = [index === 1 ? '+' : '', ...whole.padStart(wholeWidth), ',', ...decimals.padEnd(decimalsWidth)];
+    for (const [column, value] of values.entries()) {
+      const cell = row.insertCell();
+      cell.textContent = value;
+      if (column === wholeWidth + 1) cell.className = 'hint-comma';
+    }
+  }
+  return table;
+}
+
+function drawFractionBar(parts, shaded) {
+  const bar = node('div', '', 'bar');
+  for (let part = 0; part < parts; part++) bar.append(node('i', '', part < shaded ? 'shaded' : ''));
+  return bar;
+}
+
 function drawFigure(data) {
   const figure = node('figure', '', 'math-figure');
   if (data.kind === 'bar') {
     figure.setAttribute('aria-label', `En strimmel med ${data.parts} lige store felter. ${data.shaded} er farvet.`);
-    const bar = node('div', '', 'bar');
+    const bar = drawFractionBar(data.parts, data.shaded);
     bar.setAttribute('aria-hidden', 'true');
-    for (let part = 0; part < data.parts; part++) bar.append(node('i', '', part < data.shaded ? 'shaded' : ''));
     figure.append(bar);
   }
   if (data.kind === 'line') {
@@ -507,7 +723,7 @@ function drawFigure(data) {
   return figure;
 }
 
-function drawGeometry({ points, closed, angleVertex }) {
+function drawGeometry({ points, closed, angleVertex, labels = [], segments = [] }) {
   const canvas = node('canvas', '', 'geometry-figure');
   canvas.width = canvas.height = 320;
   canvas.setAttribute('aria-hidden', 'true');
@@ -526,6 +742,12 @@ function drawGeometry({ points, closed, angleVertex }) {
     context.fill();
   }
   context.stroke();
+  for (const [start, end] of segments) {
+    context.beginPath();
+    context.moveTo(...start);
+    context.lineTo(...end);
+    context.stroke();
+  }
   if (angleVertex !== undefined) {
     const [x, y] = points[angleVertex];
     const previous = points.at(angleVertex - 1);
@@ -537,6 +759,11 @@ function drawGeometry({ points, closed, angleVertex }) {
     context.arc(x, y, 14, start, start + sweep, sweep < 0);
     context.stroke();
   }
+  context.font = '600 8px sans-serif';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillStyle = '#57243d';
+  for (const { x, y, text } of labels) context.fillText(text, x, y);
   return canvas;
 }
 
@@ -757,7 +984,11 @@ function renderTesterStart() {
     const selected = picker.topics();
     if (!selected.length) { message(notice, 'Vælg mindst ét delemne.', true); return; }
     const topic = selected.length === 2 ? topicAreas[0].id : selected[0];
-    try { sessionStorage.removeItem(testKey(previewClass, topic)); } catch { /* The tester can still open. */ }
+    try {
+      const sessionKey = testKey(previewClass, topic);
+      sessionStorage.removeItem(sessionKey);
+      sessionStorage.removeItem(practiceKey(sessionKey));
+    } catch { /* The tester can still open. */ }
     location.search = `?laerer&tester=${previewClass}&emne=${topic}`;
   });
   panel.append(title, form);
