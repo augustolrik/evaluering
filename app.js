@@ -6,6 +6,7 @@ const params = new URLSearchParams(location.search);
 const teacherMode = params.has('laerer');
 const previewClass = teacherMode && Object.hasOwn(classLabels, params.get('tester')) ? params.get('tester') : null;
 const previewTopic = params.get('emne');
+const demoPupil = !teacherMode && params.get('test') === '25';
 const currentInvitation = () => new URLSearchParams(location.hash.slice(1)).get('adgang');
 let invitation = currentInvitation();
 const role = teacherMode ? 'teacher' : 'student';
@@ -148,6 +149,11 @@ function showLogin(initialMessage = '') {
   const form = screen.querySelector('form');
   const notice = form.querySelector('.message');
   const start = form.querySelector('button');
+  if (demoPupil) {
+    screen.querySelector('h1').textContent = 'Testelev A25';
+    screen.querySelector('.welcome-copy p').textContent = 'Brug A25 til at prøve at svare, aflevere og se resultatet.';
+    form.elements.code.value = 'A25';
+  }
   message(notice, initialMessage, Boolean(initialMessage));
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -195,8 +201,8 @@ async function openSession() {
     return;
   }
   assessment = previewClass ? await openTestSession() : await request('student/session');
-  identity.textContent = previewClass ? `Test nr. 25 · ${classLabels[previewClass]}` : '';
-  identity.hidden = !previewClass;
+  identity.textContent = previewClass ? `Test nr. 25 · ${classLabels[previewClass]}` : assessment.isDemo ? 'Testelev A25' : '';
+  identity.hidden = !identity.textContent;
   assessment.hints ??= {};
   pending = new Map();
   closed = !assessment.open;
@@ -762,28 +768,25 @@ function topicsTitle(topics) {
   return topics.length === 2 ? topicAreas[0].title : topicLabels[topics[0]];
 }
 
-function shareRoundLink(invitation, card, notice) {
+async function copyRoundLink(invitation, card, notice, isDemo = false) {
   const url = new URL('./', location.href);
-  url.search = '?elev';
+  url.search = isDemo ? '?elev&test=25' : '?elev';
   url.hash = `adgang=${invitation}`;
-  const copy = button('Kopiér elevlink', async () => {
-    try {
-      await navigator.clipboard.writeText(url.href);
-      message(notice, 'Elevlinket er kopieret. Del det med klassen.');
-    } catch {
-      let field = card.querySelector('.share-field');
-      if (!field) {
-        field = node('input', '', 'share-field');
-        field.readOnly = true;
-        field.value = url.href;
-        field.setAttribute('aria-label', 'Elevlink');
-        card.append(field);
-      }
-      field.select();
-      message(notice, 'Kopiér det markerede elevlink og del det med klassen.');
+  try {
+    await navigator.clipboard.writeText(url.href);
+    message(notice, isDemo ? 'Det private testlink til A25 er kopieret.' : 'Elevlinket er kopieret. Del det med klassen.');
+  } catch {
+    let field = card.querySelector('.share-field');
+    if (!field) {
+      field = node('input', '', 'share-field');
+      field.readOnly = true;
+      card.append(field);
     }
-  });
-  return copy;
+    field.value = url.href;
+    field.setAttribute('aria-label', isDemo ? 'Testlink til A25' : 'Elevlink');
+    field.select();
+    message(notice, isDemo ? 'Kopiér det markerede, private testlink til A25.' : 'Kopiér det markerede elevlink og del det med klassen.');
+  }
 }
 
 async function renderTeacher() {
@@ -829,7 +832,7 @@ function teacherScores(runs) {
       const { score } = result;
       if (!score?.items) continue;
       const detail = node('details', '', 'pupil-score');
-      const code = `${result.classId.slice(-1)}${Number(result.studentId)}`;
+      const code = result.isDemo ? 'A25 · Testelev' : `${result.classId.slice(-1)}${Number(result.studentId)}`;
       detail.append(node('summary', `${code} · ${scoreSummary(score)}`), scoreDetails(score));
       list.append(detail);
     }
@@ -867,7 +870,16 @@ function teacherClass({ classId, latest, capacity, invitation: roundInvitation }
       message(view.querySelector('[role=status]'), latest.open ? `Evalueringen er lukket for ${classLabels[classId]}.` : `Evalueringen er åben for ${classLabels[classId]}.`);
     }), 'ui-button');
     const controls = node('div', '', 'class-actions');
-    if (roundInvitation && latest.open) controls.append(shareRoundLink(roundInvitation, card, notice));
+    if (roundInvitation && latest.open) {
+      controls.append(button('Kopiér elevlink', () => copyRoundLink(roundInvitation, card, notice)));
+      if (classId === '4A') {
+        const demo = button('Kopiér testlink til A25', () => teacherAction(demo, notice, async () => {
+          const { invitation } = await request('teacher/demo-link');
+          await copyRoundLink(invitation, card, notice, true);
+        }));
+        controls.append(demo);
+      }
+    }
     controls.append(toggle);
     card.append(controls);
   }
