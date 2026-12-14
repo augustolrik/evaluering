@@ -11,6 +11,7 @@ const currentInvitation = () => new URLSearchParams(location.hash.slice(1)).get(
 let invitation = currentInvitation();
 const role = teacherMode ? 'teacher' : 'student';
 const tokenKey = `evaluering:${role}`;
+const selectionKey = 'evaluering:selection';
 const testKey = (classId, topic) => `evaluering:tester-25:v3:${classId}:${topic}`;
 const practicePosition = -2;
 const practiceKey = (session = token.slice(-16)) => `evaluering:practice:${session}`;
@@ -26,12 +27,15 @@ const topicAreas = [
 const danishNumber = new Intl.NumberFormat('da-DK');
 const danishDate = new Intl.DateTimeFormat('da-DK', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Copenhagen' });
 let token = '';
+let selectionToken = '';
 try {
   if (!teacherMode && invitation && invitation !== sessionStorage.getItem('evaluering:student-invitation')) {
     sessionStorage.removeItem(tokenKey);
+    sessionStorage.removeItem(selectionKey);
     sessionStorage.setItem('evaluering:student-invitation', invitation);
   }
   token = sessionStorage.getItem(tokenKey) ?? '';
+  if (!teacherMode) selectionToken = sessionStorage.getItem(selectionKey) ?? '';
 } catch { /* Browser storage may be disabled. */ }
 let assessment;
 let questions = [];
@@ -47,6 +51,7 @@ let saveTimer;
 let saving;
 let moving = false;
 let closed = false;
+let teacherViewVersion = 0;
 
 function node(tag, value = '', className = '') {
   const element = document.createElement(tag);
@@ -78,13 +83,13 @@ function message(element, value, isError = false) {
   element.classList.toggle('is-error', isError);
 }
 
-async function request(path, { method = 'GET', body, authenticated = true } = {}) {
+async function request(path, { method = 'GET', body, authenticated = true, authToken = token } = {}) {
   if (!apiBase && location.hostname.endsWith('.github.io')) {
     throw new Error('Evalueringen er ikke tilsluttet endnu. Spørg din lærer.');
   }
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (authenticated && token) headers.Authorization = `Bearer ${token}`;
+  if (authenticated && authToken) headers.Authorization = `Bearer ${authToken}`;
   let response;
   try {
     response = await fetch(`${apiBase}/api/${path}`, {
@@ -108,9 +113,23 @@ function setToken(next) {
     if (next) sessionStorage.setItem(tokenKey, next);
     else sessionStorage.removeItem(tokenKey);
   } catch { /* The current tab can still use its active session. */ }
-  logout.hidden = !next;
-  roleLink.hidden = Boolean(next);
+  updateAccountControls();
   if (!next) identity.hidden = true;
+}
+
+function setSelectionToken(next) {
+  selectionToken = next;
+  try {
+    if (next) sessionStorage.setItem(selectionKey, next);
+    else sessionStorage.removeItem(selectionKey);
+  } catch { /* The current tab can still use its active session. */ }
+  updateAccountControls();
+}
+
+function updateAccountControls() {
+  const signedIn = Boolean(token || selectionToken);
+  logout.hidden = !signedIn;
+  roleLink.hidden = signedIn;
 }
 
 if (teacherMode) {
@@ -121,7 +140,7 @@ if (previewClass) logout.textContent = 'Til lærerpanelet';
 
 window.addEventListener('hashchange', () => {
   if (teacherMode || invitation === currentInvitation()) return;
-  if (token) {
+  if (token || selectionToken) {
     location.reload();
     return;
   }
@@ -145,6 +164,7 @@ logout.addEventListener('click', async () => {
   stopSpeech();
   clearTimeout(saveTimer);
   pending.clear();
+  if (!teacherMode) setSelectionToken('');
   setToken('');
   showLogin();
 });
@@ -170,13 +190,15 @@ function showLogin(initialMessage = '') {
         body.invitation = currentInvitation();
         try { sessionStorage.setItem('evaluering:student-invitation', body.invitation ?? ''); } catch { /* Continue without storage. */ }
       }
-      const { token: next } = await request(`${role}/login`, {
+      const { token: next, selectionToken: menu } = await request(`${role}/login`, {
         method: 'POST', body, authenticated: false,
       });
-      setToken(next);
+      if (!teacherMode) setSelectionToken(menu ?? '');
+      setToken(next ?? '');
       form.reset();
       await openSession();
     } catch (error) {
+      if (!teacherMode) setSelectionToken('');
       setToken('');
       message(notice, error.message, true);
     } finally {
@@ -203,6 +225,10 @@ async function openSession() {
   }
   if (previewClass && !previewTopic) {
     renderTesterStart();
+    return;
+  }
+  if (!teacherMode && !token && selectionToken) {
+    await renderStudentMenu();
     return;
   }
   assessment = previewClass ? await openTestSession() : await request('student/session');
@@ -234,6 +260,60 @@ async function openSession() {
   try { practiced = sessionStorage.getItem(progressKey) === 'done'; } catch { /* Continue without storage. */ }
   if (assessment.practice && !practiced && !hasProgress) position = practicePosition;
   renderAssessment(true);
+}
+
+async function renderStudentMenu() {
+  const { runs } = await request('student/evaluations', { authToken: selectionToken });
+  const panel = node('section', '', 'end-panel student-menu');
+  const heading = node('h1', 'Vælg en evaluering');
+  heading.tabIndex = -1;
+  const notice = node('p', '', 'message');
+  notice.setAttribute('role', 'status');
+  notice.hidden = true;
+  const choices = node('div', '', 'student-choices');
+  for (const available of runs) {
+    const choice = button('', async () => {
+      if (moving) return;
+      moving = true;
+      choice.disabled = true;
+      try {
+        const { token: next } = await request('student/evaluations', {
+          method: 'POST', authToken: selectionToken, body: { runId: available.id },
+        });
+        setToken(next);
+        await openSession();
+      } catch (error) {
+        setToken('');
+        if (error.status === 401) {
+          setSelectionToken('');
+          showLogin('Log ind igen for at fortsætte.');
+        } else message(notice, error.message, true);
+      } finally {
+        moving = false;
+        choice.disabled = false;
+      }
+    }, 'ui-button ui-button--secondary student-choice');
+    choice.append(node('b', topicsTitle(available.topics)));
+    if (available.submitted) choice.append(node('span', 'Afleveret'));
+    choices.append(choice);
+  }
+  panel.append(heading, notice, runs.length ? choices : node('p', 'Evalueringerne er lukket lige nu.'));
+  mount(panel);
+  heading.focus();
+}
+
+async function returnToStudentMenu() {
+  if (moving) return;
+  moving = true;
+  try {
+    if (!closed && !await flushAnswers()) return;
+    stopSpeech();
+    setToken('');
+    await renderStudentMenu();
+  } catch (error) {
+    setSelectionToken('');
+    showLogin(error.message);
+  } finally { moving = false; }
 }
 
 function currentPracticeKey() {
@@ -271,6 +351,7 @@ function showEnd(submitted) {
   else panel.append(title, node('p', submitted ? 'Tak for dine svar. Du kan nu logge ud.' : 'Spørg din lærer, hvornår du kan fortsætte.'));
   if (submitted && assessment.score) panel.append(scoreDetails(assessment.score));
   if (previewClass) panel.append(button('Vælg nyt testemne', () => { location.search = `?laerer&tester=${previewClass}`; }, 'ui-button'));
+  else if (selectionToken) panel.append(button('Vælg en anden evaluering', returnToStudentMenu, 'ui-button'));
   else panel.append(button('Log ud', () => logout.click(), 'ui-button'));
   mount(panel);
   title.focus();
@@ -411,6 +492,7 @@ function renderAssessment(focus = false) {
   const summary = button('Samlet oversigt', () => go(-1), 'side-button overview');
   if (!task && !isPractice) summary.setAttribute('aria-current', 'page');
   sidebar.append(summary);
+  if (selectionToken) sidebar.append(button('Vælg en anden evaluering', returnToStudentMenu, 'side-button'));
   if (isPractice) {
     nav.querySelector('.task-position').textContent = 'Spørgsmål 0';
     nav.querySelector('.previous').disabled = true;
@@ -1021,11 +1103,13 @@ async function copyRoundLink(invitation, card, notice, isDemo = false) {
 }
 
 async function renderTeacher() {
+  const version = ++teacherViewVersion;
   const payload = await request('teacher/runs');
+  if (version !== teacherViewVersion || !token) return false;
   const board = node('section', '', 'teacher-board');
   const heading = node('div', '', 'teacher-heading');
   const copy = node('div');
-  copy.append(node('h1', 'Lærerpanel'), node('p', 'Åbn og luk elevernes adgang pr. klasse.'));
+  copy.append(node('h1', 'Lærerpanel'), node('p', 'Sæt flueben ved de evalueringer, eleverne må åbne.'));
   const notice = node('p', '', 'message');
   notice.setAttribute('role', 'status');
   const download = button('Hent resultater', () => teacherAction(download, notice, exportResults));
@@ -1038,6 +1122,7 @@ async function renderTeacher() {
     board.append(teacherScores(payload.runs), renderHistory(payload.runs, capacity));
   }
   mount(board);
+  return true;
 }
 
 function teacherScores(runs) {
@@ -1088,60 +1173,91 @@ function teacherScores(runs) {
   return area;
 }
 
-function teacherClass({ classId, latest, capacity, invitation: roundInvitation }, notice) {
+function teacherClass({ classId, capacity, classInvitation, evaluations }, notice) {
   const card = node('section', '', 'teacher-class');
   const heading = node('div', '', 'class-heading');
-  heading.append(node('h2', classLabels[classId]), node('span', latest?.open ? 'Åben' : 'Lukket', `round-status${latest?.open ? ' open' : ''}`));
-  card.append(heading, node('p', `${capacity} elevnumre`));
-  if (latest) {
-    card.append(node('p', topicsTitle(latest.topics)), node('p', `${latest.submitted} af ${capacity} har afleveret · ${latest.started} er startet`, 'counts'));
-    const toggle = button(latest.open ? 'Luk evalueringen' : 'Genåbn samme runde', () => teacherAction(toggle, notice, async () => {
-      await request('teacher/runs', { method: 'PUT', body: { runId: latest.id, open: !latest.open } });
-      await renderTeacher();
-      message(view.querySelector('[role=status]'), latest.open ? `Evalueringen er lukket for ${classLabels[classId]}.` : `Evalueringen er åben for ${classLabels[classId]}.`);
-    }), 'ui-button');
-    const controls = node('div', '', 'class-actions');
-    if (roundInvitation && latest.open) {
-      controls.append(button('Kopiér elevlink', () => copyRoundLink(roundInvitation, card, notice)));
-      if (classId === '4A') {
-        const demo = button('Kopiér testlink til A25', () => teacherAction(demo, notice, async () => {
-          const { invitation } = await request('teacher/demo-link');
-          await copyRoundLink(invitation, card, notice, true);
-        }));
-        controls.append(demo);
-      }
-    }
-    controls.append(toggle);
-    card.append(controls);
-  }
-  if (!latest?.open) {
-    const form = node('form');
-    const picker = showTopicPicker();
-    const start = node('button', 'Åbn ny runde', 'ui-button');
-    start.type = 'submit';
-    form.append(picker.element, start);
-    form.addEventListener('submit', (event) => {
-      event.preventDefault();
-      const topics = picker.topics();
-      if (!topics.length) { message(notice, 'Vælg mindst ét delemne.', true); return; }
-      void teacherAction(start, notice, async () => {
-        await request('teacher/runs', { method: 'POST', body: { classId, topics } });
-        await renderTeacher();
-        message(view.querySelector('[role=status]'), `En ny runde er åben for ${classLabels[classId]}.`);
-      });
-    });
-    if (latest) {
-      const options = node('details');
-      options.append(node('summary', 'Opret en ny runde'), form);
-      card.append(options);
-    } else card.append(form);
-  }
-  const preview = node('p', '', 'counts');
-  preview.append(button('Prøv som nr. 25', () => {
+  const openCount = evaluations.filter(({ latest }) => latest?.open).length;
+  heading.append(node('h2', classLabels[classId]), node('span', `${openCount} åbne`, `round-status${openCount ? ' open' : ''}`));
+  const controls = node('div', '', 'class-actions');
+  controls.append(button('Kopiér elevlink', () => copyRoundLink(classInvitation, card, notice)));
+  controls.append(button('Prøv som nr. 25', () => {
     location.search = `?laerer&tester=${classId}`;
   }));
-  card.append(preview);
+  const list = node('div', '', 'evaluation-list');
+  for (const area of topicAreas) {
+    const evaluation = evaluations.find(({ areaId }) => areaId === area.id);
+    list.append(teacherEvaluation(area, evaluation?.latest, classId, capacity, notice));
+  }
+  card.append(heading, node('p', `${capacity} elevnumre`), list, controls);
+
+  if (classId === '4A' && openCount) {
+    const demoOptions = node('details');
+    const demoControls = node('div', '', 'class-actions');
+    for (const { areaId, latest } of evaluations) {
+      if (!latest?.open) continue;
+      const demo = button(topicsTitle(latest.topics), () => teacherAction(demo, notice, async () => {
+        const { invitation } = await request(`teacher/demo-link?area=${encodeURIComponent(areaId)}`);
+        await copyRoundLink(invitation, demoOptions, notice, true);
+      }));
+      demoControls.append(demo);
+    }
+    demoOptions.append(node('summary', 'Kopiér testlink til A25'), demoControls);
+    card.append(demoOptions);
+  }
+
+  const options = node('details');
+  const form = node('form');
+  const picker = showTopicPicker();
+  const start = node('button', 'Åbn ny runde', 'ui-button');
+  start.type = 'submit';
+  form.append(picker.element, start);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const topics = picker.topics();
+    if (!topics.length) { message(notice, 'Vælg mindst ét delemne.', true); return; }
+    void teacherAction(start, notice, async () => {
+      await request('teacher/runs', { method: 'POST', body: { classId, topics } });
+      if (await renderTeacher()) message(view.querySelector('[role=status]'), `En ny runde er åben for ${classLabels[classId]}.`);
+    });
+  });
+  options.append(node('summary', 'Opret en ny runde'), form);
+  card.append(options);
   return card;
+}
+
+function teacherEvaluation(area, latest, classId, capacity, notice) {
+  const row = node('section', '', 'evaluation-row');
+  row.setAttribute('aria-label', area.title);
+  const heading = node('div', '', 'evaluation-heading');
+  const status = node('label', '', 'evaluation-toggle');
+  const control = node('input');
+  const original = Boolean(latest?.open);
+  control.type = 'checkbox';
+  control.id = `evaluation-${classId}-${area.id}`;
+  control.checked = original;
+  control.setAttribute('aria-label', `${area.title} åben for ${classLabels[classId]}`);
+  status.append(control, node('span', original ? 'Åben' : 'Lukket'));
+  heading.append(node('h3', area.title), status);
+  row.append(heading);
+  if (latest) {
+    const name = topicsTitle(latest.topics);
+    if (name !== area.title) row.append(node('p', name, 'evaluation-meta'));
+    row.append(node('p', `${latest.submitted} af ${capacity} har afleveret · ${latest.started} er startet`, 'evaluation-meta'));
+  }
+  control.addEventListener('change', () => teacherAction(control, notice, async () => {
+    const open = control.checked;
+    try {
+      await request('teacher/evaluations', { method: 'PUT', body: { classId, areaId: area.id, open } });
+    } catch (error) {
+      control.checked = original;
+      throw error;
+    }
+    if (await renderTeacher()) {
+      message(view.querySelector('[role=status]'), `${area.title} er ${open ? 'åben' : 'lukket'} for ${classLabels[classId]}.`);
+      document.getElementById(control.id)?.focus();
+    }
+  }));
+  return row;
 }
 
 function renderHistory(runs, capacities) {
@@ -1192,9 +1308,12 @@ async function exportResults() {
 }
 
 setToken(token);
-if (token) {
+if (token || selectionToken) {
   openSession().catch((error) => {
-    if (error.status === 401) setToken('');
+    if (error.status === 401) {
+      if (!teacherMode) setSelectionToken('');
+      setToken('');
+    }
     showLogin(error.message);
   });
 } else showLogin();
