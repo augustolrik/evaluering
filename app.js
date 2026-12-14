@@ -567,7 +567,7 @@ function audioControl(value, path, words) {
 }
 
 function questionWords(task) {
-  const picture = view.querySelector('.math-figure')?.getAttribute('aria-label');
+  const picture = task.figure?.kind === 'bar' ? '' : view.querySelector('.math-figure')?.getAttribute('aria-label');
   const options = task.options?.map((option) => option.replaceAll('/', ' over ').replace(/(\d),(\d)/g, '$1 komma $2'));
   return [task.speech || task.prompt, picture, options && `Svarmuligheder. ${options.join('. ')}.`].filter(Boolean).join(' ');
 }
@@ -615,7 +615,7 @@ function readWithBrowser(words, control, notice, restore) {
   }
   const utterance = new SpeechSynthesisUtterance(words);
   utterance.lang = 'da-DK';
-  utterance.rate = 0.88;
+  utterance.rate = 0.78;
   if (danishVoice) utterance.voice = danishVoice;
   const current = { utterance, control, restore };
   speech = current;
