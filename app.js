@@ -10,7 +10,7 @@ const currentInvitation = () => new URLSearchParams(location.hash.slice(1)).get(
 let invitation = currentInvitation();
 const role = teacherMode ? 'teacher' : 'student';
 const tokenKey = `evaluering:${role}`;
-const testKey = (classId, topic) => `evaluering:tester-25:${classId}:${topic}`;
+const testKey = (classId, topic) => `evaluering:tester-25:v3:${classId}:${topic}`;
 const roleLink = document.querySelector('#role-link');
 const logout = document.querySelector('#logout');
 const identity = document.querySelector('#identity');
@@ -32,6 +32,7 @@ try {
 } catch { /* Browser storage may be disabled. */ }
 let assessment;
 let questions = [];
+let questionGroups = [];
 let position = 0;
 let speech;
 let recording;
@@ -194,15 +195,24 @@ async function openSession() {
     return;
   }
   assessment = previewClass ? await openTestSession() : await request('student/session');
-  identity.textContent = previewClass ? `Test nr. 25 · ${classLabels[previewClass]}` : classLabels[assessment.classId];
-  identity.hidden = false;
+  identity.textContent = previewClass ? `Test nr. 25 · ${classLabels[previewClass]}` : '';
+  identity.hidden = !previewClass;
+  assessment.hints ??= {};
   pending = new Map();
   closed = !assessment.open;
   if (assessment.submitted || closed) {
     showEnd(assessment.submitted);
     return;
   }
-  questions = assessment.sections.flatMap((section) => section.questions.map((question) => ({ ...question, section })));
+  const groups = new Map();
+  questions = assessment.sections.flatMap(({ topic, title, questions: items }) => {
+    if (!groups.has(topic)) groups.set(topic, { topic, title: topicLabels[topic] ?? title, questions: [] });
+    const group = groups.get(topic);
+    const entries = items.map((item) => ({ ...item, topic }));
+    group.questions.push(...entries);
+    return entries;
+  });
+  questionGroups = [...groups.values()];
   position = questions.findIndex((question) => !assessment.answers[question.id]);
   renderAssessment(true);
 }
@@ -211,12 +221,12 @@ async function openTestSession() {
   const { sections } = await request(`teacher/tester?topic=${encodeURIComponent(previewTopic)}`);
   let state;
   try { state = JSON.parse(sessionStorage.getItem(testKey(previewClass, previewTopic)) || '{}'); } catch { state = {}; }
-  return { classId: previewClass, open: true, sections, answers: state?.answers ?? {}, submitted: state?.submitted === true };
+  return { classId: previewClass, open: true, sections, answers: state?.answers ?? {}, hints: state?.hints ?? {}, score: state?.score, submitted: state?.submitted === true };
 }
 
 function saveTestAnswers() {
-  const { answers, submitted } = assessment;
-  try { sessionStorage.setItem(testKey(previewClass, previewTopic), JSON.stringify({ answers, submitted })); } catch { /* Continue in the current page. */ }
+  const { answers, hints, submitted, score } = assessment;
+  try { sessionStorage.setItem(testKey(previewClass, previewTopic), JSON.stringify({ answers, hints, submitted, score })); } catch { /* Continue in the current page. */ }
 }
 
 function showEnd(submitted) {
@@ -226,10 +236,44 @@ function showEnd(submitted) {
   title.tabIndex = -1;
   if (previewClass) panel.append(title, node('p', 'Testbesvarelsen ligger i denne fane.'));
   else panel.append(title, node('p', submitted ? 'Tak for dine svar. Du kan nu logge ud.' : 'Spørg din lærer, hvornår du kan fortsætte.'));
+  if (submitted && assessment.score) panel.append(scoreDetails(assessment.score));
   if (previewClass) panel.append(button('Vælg nyt testemne', () => { location.search = `?laerer&tester=${previewClass}`; }, 'ui-button'));
   else panel.append(button('Log ud', () => logout.click(), 'ui-button'));
   mount(panel);
   title.focus();
+}
+
+function scoreSummary(score) {
+  return `${score.correct} af ${score.possible} rigtige · ${score.points} af ${score.maxPoints} point`;
+}
+
+function scoreDetails(score) {
+  const area = node('section', '', 'score');
+  const wrap = node('div', '', 'table-wrap');
+  const table = node('table', '', 'round-table score-table');
+  const header = table.createTHead().insertRow();
+  for (const name of ['Opgave', 'Svar', 'Hjælp', 'Point']) {
+    const column = node('th', name);
+    column.scope = 'col';
+    header.append(column);
+  }
+  const rows = table.createTBody();
+  for (const item of score.items) {
+    const row = rows.insertRow();
+    const label = node('th', String(item.number));
+    label.scope = 'row';
+    row.append(label);
+    const status = row.insertCell();
+    status.textContent = item.correct ? 'Rigtigt' : item.answered ? 'Forkert' : 'Intet svar';
+    status.classList.toggle('is-correct', item.correct);
+    const hints = row.insertCell();
+    hints.textContent = ['—', 'Hint 1', 'Hint 1 og 2'][item.hintsUsed] ?? '—';
+    hints.classList.toggle('has-hints', item.hintsUsed > 0);
+    row.insertCell().textContent = `${item.points}/${item.maxPoints}`;
+  }
+  wrap.append(table);
+  area.append(node('h2', scoreSummary(score)), wrap);
+  return area;
 }
 
 function activeAnswer(id) {
@@ -244,9 +288,9 @@ function updateProgress() {
   meter.value = answered;
   const count = view.querySelector('#answered-count');
   count.textContent = `${answered} af ${questions.length}`;
-  for (const [index, section] of assessment.sections.entries()) {
-    const selected = section.questions.filter((question) => Boolean(activeAnswer(question.id))).length;
-    view.querySelectorAll('.section-count')[index].textContent = `${selected}/${section.questions.length}`;
+  for (const [index, group] of questionGroups.entries()) {
+    const selected = group.questions.filter((question) => Boolean(activeAnswer(question.id))).length;
+    view.querySelectorAll('.section-count')[index].textContent = `${selected}/${group.questions.length}`;
   }
 }
 
@@ -301,10 +345,6 @@ async function go(next) {
   renderAssessment(true);
 }
 
-function sectionName(section) {
-  return topicLabels[section.topic] ?? section.title;
-}
-
 function renderAssessment(focus = false) {
   stopSpeech();
   const screen = template('assessment');
@@ -314,11 +354,11 @@ function renderAssessment(focus = false) {
   const nav = screen.querySelector('.task-toolbar');
   const overviewLink = screen.querySelector('.overview-link');
   sidebar.append(node('h2', 'Dele af evalueringen', 'contents-heading'));
-  for (const section of assessment.sections) {
-    const first = questions.findIndex((question) => question.section.id === section.id);
+  for (const group of questionGroups) {
+    const first = questions.indexOf(group.questions[0]);
     const link = button('', () => go(first), 'side-button');
-    link.append(node('b', sectionName(section)), node('small', `${section.grade}. klasse`), node('span', '', 'section-count'));
-    if (task?.section.id === section.id) link.setAttribute('aria-current', 'step');
+    link.append(node('b', group.title), node('span', '', 'section-count'));
+    if (task?.topic === group.topic) link.setAttribute('aria-current', 'step');
     sidebar.append(link);
   }
   const summary = button('Samlet oversigt', () => go(-1), 'side-button overview');
@@ -344,16 +384,12 @@ function renderAssessment(focus = false) {
 }
 
 function renderQuestion(body, task) {
-  body.append(node('p', `${sectionName(task.section)} · ${task.section.grade}. klasse`, 'task-kicker'));
+  body.append(node('p', topicLabels[task.topic], 'task-kicker'));
   const title = node('h1', task.prompt, 'prompt');
   title.tabIndex = -1;
   body.append(title);
-  const read = button('Læs opgaven højt', () => readQuestion(task, read, hint), 'ui-button ui-button--secondary listen');
-  read.prepend(template('speaker-icon'));
-  const hint = node('p', '', 'message listen-hint');
-  hint.setAttribute('role', 'status');
-  hint.hidden = true;
-  body.append(read, hint);
+  const endpoint = previewClass ? 'teacher/tester' : 'student';
+  body.append(audioControl('Læs opgaven højt', `${endpoint}/audio/${encodeURIComponent(task.id)}`, () => questionWords(task)));
   if (task.figure) body.append(drawFigure(task.figure));
   const value = activeAnswer(task.id) ?? '';
   if (task.options?.length) {
@@ -383,6 +419,57 @@ function renderQuestion(body, task) {
     field.append(input);
     body.append(field);
   }
+  const help = node('section', '', 'task-help');
+  renderHints(help, task);
+  body.append(help);
+}
+
+function renderHints(area, task) {
+  const hints = assessment.hints[task.id] ?? [];
+  const id = encodeURIComponent(task.id);
+  const endpoint = previewClass ? 'teacher/tester' : 'student';
+  area.replaceChildren(node('h2', 'Brug for hjælp?'));
+  for (const [index, hint] of hints.entries()) {
+    const level = index + 1;
+    const card = node('div', '', 'hint-card');
+    const title = node('h3', level === 1 ? 'Hint 1 · Kom i gang' : 'Hint 2 · Se et eksempel');
+    title.tabIndex = -1;
+    card.append(title, node('p', hint.text), audioControl(`Læs hint ${level} højt`, `${endpoint}/hint-audio/${id}/${level}`, () => hint.text));
+    area.append(card);
+  }
+  const remaining = 5 - hints.length;
+  area.append(node('p', `Et rigtigt svar giver ${remaining} point her.`, 'hint-points'));
+  if (hints.length === 2) return;
+  const level = hints.length + 1;
+  const notice = node('p', '', 'message');
+  notice.setAttribute('role', 'status');
+  notice.hidden = true;
+  const reveal = button(`Vis hint ${level} (koster 1 point)`, async () => {
+    if (moving) return;
+    moving = true;
+    reveal.disabled = true;
+    stopSpeech();
+    try {
+      const { hints: revealed } = previewClass
+        ? await request(`${endpoint}/hint/${id}/${level}`)
+        : await request(`${endpoint}/hint`, { method: 'POST', body: { runId: assessment.runId, questionId: task.id, level } });
+      assessment.hints[task.id] = revealed;
+      if (previewClass) saveTestAnswers();
+      renderHints(area, task);
+      area.querySelector('.hint-card:last-of-type h3')?.focus();
+    } catch (error) {
+      if (error.status === 401) {
+        setToken('');
+        showLogin('Log ind igen for at fortsætte.');
+      } else if ([409, 423].includes(error.status)) {
+        try { await openSession(); } catch { message(notice, error.message, true); }
+      } else message(notice, error.message, true);
+    } finally {
+      moving = false;
+      reveal.disabled = false;
+    }
+  });
+  area.append(reveal, notice);
 }
 
 function drawFigure(data) {
@@ -452,32 +539,51 @@ function stopSpeech() {
     recording.controller.abort();
     recording.player?.pause();
     if (recording.url) URL.revokeObjectURL(recording.url);
+    recording.restore();
     recording = undefined;
   }
   if (!speech) return;
+  const { restore } = speech;
   speech = undefined;
   window.speechSynthesis?.cancel();
+  restore();
 }
 
-async function readQuestion(task, control, hint) {
+function audioControl(value, path, words) {
+  const wrap = node('div');
+  const notice = node('p', '', 'message listen-hint');
+  notice.setAttribute('role', 'status');
+  notice.hidden = true;
+  const control = button(value, () => playAudio(path, words, control, notice), 'ui-button ui-button--secondary listen');
+  control.prepend(template('speaker-icon'));
+  wrap.append(control, notice);
+  return wrap;
+}
+
+function questionWords(task) {
+  const picture = view.querySelector('.math-figure')?.getAttribute('aria-label');
+  const options = task.options?.map((option) => option.replaceAll('/', ' over ').replace(/(\d),(\d)/g, '$1 komma $2'));
+  return [task.speech || task.prompt, picture, options && `Svarmuligheder. ${options.join('. ')}.`].filter(Boolean).join(' ');
+}
+
+async function playAudio(path, words, control, notice) {
+  const wasPlaying = recording?.control === control || speech?.control === control;
+  stopSpeech();
+  if (wasPlaying) return;
   const label = control.lastChild;
-  if (recording || speech) {
-    stopSpeech();
-    label.textContent = 'Læs opgaven højt';
-    return;
-  }
-  const current = { controller: new AbortController() };
+  const original = label.textContent;
+  const restore = () => { label.textContent = original; };
+  const current = { controller: new AbortController(), control, restore };
   recording = current;
   label.textContent = 'Stop oplæsning';
-  message(hint, '');
-  const reset = () => {
+  message(notice, '');
+  const fallback = () => {
     if (recording !== current) return;
     stopSpeech();
-    label.textContent = 'Læs opgaven højt';
+    readWithBrowser(words(), control, notice, restore);
   };
   try {
-    const audioPath = previewClass ? 'teacher/tester/audio' : 'student/audio';
-    const response = await fetch(`${apiBase}/api/${audioPath}/${encodeURIComponent(task.id)}`, {
+    const response = await fetch(`${apiBase}/api/${path}`, {
       headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: current.controller.signal,
     });
     if (!response.ok) throw new Error('Oplæsningen kunne ikke hentes.');
@@ -485,48 +591,40 @@ async function readQuestion(task, control, hint) {
     if (recording !== current) return;
     current.url = URL.createObjectURL(clip);
     current.player = new Audio(current.url);
-    current.player.addEventListener('ended', reset, { once: true });
-    current.player.addEventListener('error', () => {
-      if (recording !== current) return;
-      reset();
-      readWithBrowser(task, control, hint);
-    }, { once: true });
+    current.player.addEventListener('ended', () => { if (recording === current) stopSpeech(); }, { once: true });
+    current.player.addEventListener('error', fallback, { once: true });
     await current.player.play();
   } catch {
-    if (recording !== current) return;
-    reset();
-    readWithBrowser(task, control, hint);
+    fallback();
   }
 }
 
-function readWithBrowser(task, control, hint) {
+function readWithBrowser(words, control, notice, restore) {
   const synth = window.speechSynthesis;
   const voices = synth?.getVoices() ?? [];
   const danishVoice = voices.find((voice) => /^da(?:-|_|$)/i.test(voice.lang));
   if (!synth || (voices.length && !danishVoice)) {
-    message(hint, 'Denne enhed har ingen dansk oplæsning tilgængelig. Spørg din lærer om hjælp.', true);
+    message(notice, 'Denne enhed har ingen dansk oplæsning tilgængelig. Spørg din lærer om hjælp.', true);
     return;
   }
-  const picture = view.querySelector('.math-figure')?.getAttribute('aria-label');
-  const options = task.options?.map((option) => option.replaceAll('/', ' over ').replace(/(\d),(\d)/g, '$1 komma $2'));
-  const words = [task.speech || task.prompt, picture, options && `Svarmuligheder. ${options.join('. ')}.`].filter(Boolean).join(' ');
   const utterance = new SpeechSynthesisUtterance(words);
   utterance.lang = 'da-DK';
   utterance.rate = 0.88;
   if (danishVoice) utterance.voice = danishVoice;
-  speech = utterance;
+  const current = { utterance, control, restore };
+  speech = current;
   control.lastChild.textContent = 'Stop oplæsning';
   const reset = () => {
-    if (speech !== utterance) return;
+    if (speech !== current) return;
     speech = undefined;
-    control.lastChild.textContent = 'Læs opgaven højt';
+    restore();
   };
   utterance.onend = reset;
   utterance.onerror = () => {
-    if (speech === utterance) message(hint, 'Oplæsningen kunne ikke starte. Spørg din lærer om hjælp.', true);
+    if (speech === current) message(notice, 'Oplæsningen kunne ikke starte. Spørg din lærer om hjælp.', true);
     reset();
   };
-  message(hint, '');
+  message(notice, '');
   synth.speak(utterance);
 }
 
@@ -536,12 +634,12 @@ function renderOverview(body) {
   const saved = questions.filter((question) => Boolean(activeAnswer(question.id))).length;
   const groups = node('div', '', 'overview-groups');
   body.append(title, node('p', `Du har svaret på ${saved} af ${questions.length} opgaver.`, 'submit-summary'), groups);
-  for (const section of assessment.sections) {
+  for (const { title: groupTitle, questions: items } of questionGroups) {
     const group = node('section', '', 'overview-group');
     const links = node('div', '', 'question-buttons');
-    group.append(node('h3', `${sectionName(section)} · ${section.grade}. klasse`), links);
-    for (const question of section.questions) {
-      const index = questions.findIndex((entry) => entry.id === question.id);
+    group.append(node('h3', groupTitle), links);
+    for (const question of items) {
+      const index = questions.indexOf(question);
       const answered = Boolean(activeAnswer(question.id));
       const link = button(String(index + 1), () => go(index));
       link.classList.toggle('has-answer', answered);
@@ -565,10 +663,16 @@ function renderOverview(body) {
     try {
       if (!await flushAnswers()) return;
       if (previewClass) {
+        const levels = Object.fromEntries(Object.entries(assessment.hints).map(([id, hints]) => [id, hints.length]));
+        const { score } = await request(`teacher/tester/score?topic=${encodeURIComponent(previewTopic)}`, {
+          method: 'POST', body: { answers: assessment.answers, levels },
+        });
+        assessment.score = score;
         assessment.submitted = true;
         saveTestAnswers();
       } else {
-        await request('student/submit', { method: 'POST', body: { runId: assessment.runId } });
+        const { score } = await request('student/submit', { method: 'POST', body: { runId: assessment.runId } });
+        assessment.score = score ?? (await request('student/session')).score;
       }
       showEnd(true);
     } catch (error) {
@@ -697,9 +801,57 @@ async function renderTeacher() {
   for (const entry of payload.classes) cards.append(teacherClass(entry, notice));
   if (payload.runs.length) {
     const capacity = Object.fromEntries(payload.classes.map((entry) => [entry.classId, entry.capacity]));
-    board.append(renderHistory(payload.runs, capacity));
+    board.append(teacherScores(payload.runs), renderHistory(payload.runs, capacity));
   }
   mount(board);
+}
+
+function teacherScores(runs) {
+  const area = node('details', '', 'teacher-results');
+  const notice = node('p', '', 'message');
+  notice.setAttribute('role', 'status');
+  const label = node('label', 'Vælg runde');
+  const select = node('select');
+  for (const run of runs) {
+    const option = node('option', `${classLabels[run.classId]} · ${topicsTitle(run.topics)} · ${date(run.openedAt)}`);
+    option.value = run.id;
+    select.append(option);
+  }
+  label.append(select);
+  const list = node('div');
+  let loading = false;
+  let results;
+  function showSelected() {
+    list.replaceChildren();
+    const entries = results.filter((result) => result.runId === select.value);
+    if (!entries.length) list.append(node('p', 'Ingen afleveringer i denne runde endnu.'));
+    for (const result of entries) {
+      const { score } = result;
+      if (!score?.items) continue;
+      const detail = node('details', '', 'pupil-score');
+      const code = `${result.classId.slice(-1)}${Number(result.studentId)}`;
+      detail.append(node('summary', `${code} · ${scoreSummary(score)}`), scoreDetails(score));
+      list.append(detail);
+    }
+  }
+  select.addEventListener('change', () => { if (results) showSelected(); });
+  area.addEventListener('toggle', async () => {
+    if (!area.open || loading) return;
+    loading = true;
+    message(notice, 'Henter resultater …');
+    try {
+      ({ results } = await request('teacher/export'));
+      showSelected();
+      message(notice, '');
+    } catch (error) {
+      if (error.status === 401) {
+        setToken('');
+        showLogin('Log ind igen for at fortsætte.');
+      } else message(notice, error.message, true);
+    } finally { loading = false; }
+  });
+  area.append(node('summary', 'Se resultater'), label, notice, list);
+  return area;
 }
 
 function teacherClass({ classId, latest, capacity, invitation: roundInvitation }, notice) {

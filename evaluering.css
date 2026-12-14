@@ -59,8 +59,7 @@ input[type=radio], input[type=checkbox] { width: 18px; height: 18px; margin: 0; 
 .contents-heading { margin: 0 16px 8px; font-size: .95rem; color: var(--muted); }
 .side-button { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 0 10px; text-align: left; min-height: 62px; align-items: center; padding: 8px 14px; border: 0; border-inline-start: 3px solid transparent; background: transparent; color: var(--ink); }
 .side-button b { font-weight: 600; }
-.side-button small { grid-column: 1; font-size: .83rem; color: var(--muted); }
-.side-button .section-count { grid-column: 2; grid-row: 1 / span 2; font-size: .84rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.side-button .section-count { grid-column: 2; font-size: .84rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .side-button:hover { background: var(--surface-hover); }
 .side-button[aria-current] { border-inline-start-color: var(--accent); background: var(--white); color: var(--accent); }
 .side-button.overview { min-height: 50px; border-block-start: 1px solid var(--soft-rule); margin-top: 8px; }
@@ -82,6 +81,13 @@ progress::-moz-progress-bar { background: var(--accent); }
 .listen { margin-top: 14px; }
 .listen svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .listen-hint { margin-top: 8px; }
+.task-help { max-width: 560px; margin-top: 34px; padding-top: 18px; border-top: 1px solid var(--soft-rule); }
+.task-help h2, .score h2 { font-size: 1.3rem; }
+.task-help .hint-points { margin-block: 9px; color: var(--muted); }
+.hint-card { margin-top: 12px; padding: 14px 16px; border-inline-start: 3px solid var(--accent); background: var(--paper); }
+.hint-card h3 { margin-bottom: 6px; font-size: 1.06rem; }
+.hint-card p { white-space: pre-line; }
+.hint-card .listen { margin-top: 8px; }
 .task-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 24px; padding: 0; border: 0; max-width: 560px; }
 .task-options legend { padding: 0; margin-bottom: 8px; }
 .option { display: flex; gap: 12px; align-items: center; min-height: 58px; padding: 10px 14px; border: 1px solid var(--rule); background: #fff; color: var(--ink); cursor: pointer; font-size: 1.22rem; overflow-wrap: anywhere; }
@@ -131,6 +137,16 @@ progress::-moz-progress-bar { background: var(--accent); }
 .table-wrap { overflow-x: auto; }
 .end-panel { max-width: 680px; margin-top: 35px; }
 .end-panel .ui-button { margin-top: 18px; }
+.score { margin-top: 18px; }
+.score-table { font-size: .95rem; }
+.score-table th[scope=row] { font-weight: 400; }
+.score-table .is-correct, .score-table .has-hints { font-weight: 600; }
+.score-table .is-correct { color: var(--passed); }
+.score-table .has-hints { color: var(--accent); }
+.teacher-results { margin-block: 0 26px; padding: 8px 18px 12px; background: var(--white); border: 1px solid var(--soft-rule); }
+.teacher-results summary { min-height: 44px; align-content: center; color: var(--accent); cursor: pointer; }
+.teacher-results select { display: block; min-height: 44px; max-width: 100%; margin-block: 4px 12px; padding: 4px 8px; background: var(--white); color: var(--ink); font: inherit; }
+.pupil-score { border-top: 1px solid var(--soft-rule); }
 
 @media (max-width: 780px) {
   .top-inner, .page { width: min(100% - 32px, 1200px); }
