@@ -18,11 +18,12 @@ const practiceKey = (session = token.slice(-16)) => `evaluering:practice:${sessi
 const roleLink = document.querySelector('#role-link');
 const logout = document.querySelector('#logout');
 const identity = document.querySelector('#identity');
-const topicLabels = { broeker: 'Brøker', decimaler: 'Decimaler', 'trekanter-vinkler': 'Trekanter og vinkler', gange: 'Gange' };
+const topicLabels = { broeker: 'Brøker', decimaler: 'Decimaler', 'trekanter-vinkler': 'Trekanter og vinkler', gange: 'Gange', tal: 'Tal' };
 const topicAreas = [
   { id: 'broeker-decimaler', title: 'Brøker og decimaler', topics: ['broeker', 'decimaler'] },
   { id: 'trekanter-vinkler', title: topicLabels['trekanter-vinkler'], topics: ['trekanter-vinkler'] },
   { id: 'gange', title: topicLabels.gange, topics: ['gange'] },
+  { id: 'tal', title: topicLabels.tal, topics: ['tal'] },
 ];
 const danishNumber = new Intl.NumberFormat('da-DK');
 const danishDate = new Intl.DateTimeFormat('da-DK', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Copenhagen' });
@@ -351,8 +352,9 @@ function showEnd(submitted) {
   const panel = node('section', '', 'end-panel');
   const title = node('h1', previewClass ? 'Test nr. 25 er afsluttet' : submitted ? 'Dine svar er afleveret' : 'Evalueringen er lukket');
   title.tabIndex = -1;
-  if (previewClass) panel.append(title, node('p', 'Testbesvarelsen ligger i denne fane.'));
-  else panel.append(title, node('p', submitted ? 'Tak for dine svar. Du kan nu logge ud.' : 'Spørg din lærer, hvornår du kan fortsætte.'));
+  panel.append(title);
+  if (previewClass) panel.append(node('p', 'Testbesvarelsen ligger i denne fane.'));
+  else if (!submitted) panel.append(node('p', 'Spørg din lærer, hvornår du kan fortsætte.'));
   if (submitted && assessment.score) panel.append(scoreDetails(assessment.score));
   if (previewClass) panel.append(button('Vælg nyt testemne', () => { location.search = `?laerer&tester=${previewClass}`; }, 'ui-button'));
   else if (selectionToken) panel.append(button('Vælg en anden evaluering', returnToStudentMenu, 'ui-button'));
@@ -382,7 +384,16 @@ function scoreDetails(score) {
     label.scope = 'row';
     row.append(label);
     const status = row.insertCell();
-    status.textContent = item.correct ? 'Rigtigt' : item.answered ? 'Forkert' : 'Intet svar';
+    const outcome = item.correct ? 'Rigtigt' : item.answered ? 'Forkert' : 'Intet svar';
+    if (item.review) {
+      const open = button(outcome, () => showReview(item), 'review-link');
+      open.setAttribute('aria-label', `${outcome} · Se opgave ${item.number}`);
+      open.setAttribute('aria-haspopup', 'dialog');
+      status.append(open);
+      row.classList.add('reviewable');
+    } else {
+      status.textContent = outcome;
+    }
     status.classList.toggle('is-correct', item.correct);
     const hints = row.insertCell();
     hints.textContent = ['—', 'Hint 1', 'Hint 1 og 2'][item.hintsUsed] ?? '—';
@@ -390,8 +401,53 @@ function scoreDetails(score) {
     row.insertCell().textContent = `${item.points}/${item.maxPoints}`;
   }
   wrap.append(table);
-  area.append(node('h2', scoreSummary(score)), wrap);
+  area.append(node('h2', scoreSummary(score)));
+  if (score.items.some((item) => item.review)) {
+    area.append(node('p', 'Tryk på “Forkert” eller “Intet svar” for at se løsningen. Begge hints er gratis nu.', 'review-help'));
+  }
+  area.append(wrap);
   return area;
+}
+
+function showReview({ number, review }) {
+  stopSpeech();
+  const { question, answer, correctAnswer, hints } = review;
+  const endpoint = previewClass ? 'teacher/tester' : 'student';
+  const id = encodeURIComponent(question.id);
+  const dialog = node('dialog', '', 'review-dialog');
+  const header = node('div', '', 'review-heading');
+  const title = node('h2', `Opgave ${number}`);
+  title.id = 'review-title';
+  dialog.setAttribute('aria-labelledby', title.id);
+  header.append(title, button('Tilbage til resultatet', () => dialog.close()));
+  const body = node('div', '', 'review-body');
+  body.append(node('h3', question.prompt, 'prompt'));
+  if (question.figure) body.append(drawFigure(question.figure));
+  if (question.options?.length) {
+    const choices = node('ul', '', 'review-choices');
+    choices.setAttribute('aria-label', 'Svarmuligheder');
+    for (const option of question.options) choices.append(node('li', option));
+    body.append(choices);
+  }
+  body.append(audioControl('Læs opgaven højt', `${endpoint}/audio/${id}`, () => questionWords(question)));
+  const answers = node('dl', '', 'review-answers');
+  const own = node('div');
+  own.append(node('dt', 'Dit svar'), node('dd', answer ?? 'Intet svar'));
+  const solution = node('div');
+  solution.append(node('dt', 'Rigtigt svar'), node('dd', correctAnswer));
+  answers.append(own, solution);
+  body.append(answers);
+  for (const [index, hint] of hints.entries()) {
+    const level = index + 1;
+    body.append(renderHintCard(hint, level, `${endpoint}/hint-audio/${id}/${level}`));
+  }
+  dialog.append(header, body);
+  dialog.addEventListener('close', () => {
+    stopSpeech();
+    dialog.remove();
+  });
+  view.append(dialog);
+  dialog.showModal();
 }
 
 function activeAnswer(id) {
@@ -777,6 +833,7 @@ function drawColumnAddition({ numbers, result, alt }) {
 
 function drawFractionBar(parts, shaded) {
   const bar = node('div', '', 'bar');
+  if (parts === 100) bar.classList.add('hundred-grid');
   for (let part = 0; part < parts; part++) bar.append(node('i', '', part < shaded ? 'shaded' : ''));
   return bar;
 }
